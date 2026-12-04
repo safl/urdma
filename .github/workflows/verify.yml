@@ -101,6 +101,9 @@ jobs:
     - name: Run urdma-bench and perftest in the guest
       run: make guest-bench
 
+    - name: Test urdma_ionic.h on the guest's NIC through vfio-pci
+      run: make guest-test-ionic
+
     - name: Show the guest's serial console and the NIC server's log
       if: failure()
       run: |

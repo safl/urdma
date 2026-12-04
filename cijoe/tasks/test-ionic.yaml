@@ -1,0 +1,18 @@
+---
+# SPDX-FileCopyrightText: Simon A. F. Lund <os@safl.dk>
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+doc: |
+  Hand the target's ionic NIC to vfio-pci and run urdma's tests of it from user space
+
+  Takes the build tasks/test.yaml left in /tmp/urdma. scripts/ionic_test.py
+  binds the NIC to vfio-pci, runs the tests, binds it back to the ionic
+  driver and checks that its RDMA device returns. The target needs an IOMMU,
+  such as the guest's vIOMMU, and iommufd.
+
+steps:
+- name: ionic_dev
+  uses: ionic_test
+  with:
+    tests: ionic-dev

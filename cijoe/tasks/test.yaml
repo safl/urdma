@@ -20,7 +20,7 @@ steps:
 
 - name: build_tools
   run: |
-    command -v meson ninja gcc g++ make || (apt-get -qy update && DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends meson ninja-build gcc g++ make)
+    command -v meson ninja gcc g++ make git || (apt-get -qy update && DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends meson ninja-build gcc g++ make git ca-certificates)
     test -f /usr/include/infiniband/verbs.h || (apt-get -qy update && DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends libibverbs-dev pkg-config)
 
 - name: source_put
@@ -33,4 +33,4 @@ steps:
   run: |
     rm -rf /tmp/urdma && mkdir -p /tmp/urdma
     tar xzf /tmp/urdma-src.tar.gz -C /tmp/urdma
-    URDMA_TEST_DEVICE=$(ls /sys/class/infiniband | head -n1) make -C /tmp/urdma test MESON_SETUP_ARGS=-Dverbs=enabled
+    URDMA_TEST_DEVICE=$(ls /sys/class/infiniband | head -n1) make -C /tmp/urdma test MESON_SETUP_ARGS="-Dverbs=enabled -Dvfio=enabled"

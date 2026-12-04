@@ -16,6 +16,12 @@ if ibverbs_dep.found()
          args: [urdma_bench, workload], is_parallel: false, timeout: 120)
   endforeach
 endif
+# Skipped unless URDMA_TEST_IONIC_BDF names an ionic NIC bound to vfio-pci
+if upcie_dep.found()
+  test('ionic-dev', executable('test_ionic_dev', 'test_ionic_dev.c',
+                               dependencies: [urdma_dep, upcie_dep]),
+       timeout: 60)
+endif
 if add_languages('cpp', required: false, native: false)
   test('version-cxx', executable('test_version_cxx', 'test_version_cxx.cpp', dependencies: urdma_dep,
                                  cpp_args: version_arg, override_options: ['cpp_std=c++17']))
