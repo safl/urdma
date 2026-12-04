@@ -28,3 +28,6 @@ Generated from the header's doc-comments with Doxygen and Breathe.
 
 ```{doxygenfile} urdma/ionic/adminq.h
 ```
+
+```{doxygenfile} urdma/ionic/qp.h
+```
