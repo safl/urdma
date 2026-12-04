@@ -22,6 +22,7 @@
 #include <upcie/upcie.h>
 #include <time.h>
 #include <urdma/ionic/regs.h>
+#include <urdma/ionic/rdma.h>
 
 /** How long a device command may take, as the Linux driver's DEVCMD_TIMEOUT */
 #define URDMA_IONIC_DEV_CMD_TIMEOUT_MS 5000
@@ -33,16 +34,39 @@ struct urdma_ionic_dma {
 	size_t size;   ///< Length in bytes, a multiple of the page size
 };
 
+/**
+ * A ring of entries in DMA memory, which the process produces into or consumes from
+ *
+ * The index the process is at, prod or cons, wraps at the depth. A ring the
+ * device produces into carries a colour, which the device flips each time it
+ * wraps, so an entry whose colour matches the ring's is new.
+ */
+struct urdma_ionic_ring {
+	struct urdma_ionic_dma dma; ///< The entries
+	uint8_t depth_log2;         ///< log2 of the number of entries
+	uint8_t stride_log2;        ///< log2 of the size of an entry
+	uint8_t qtype;              ///< The queue type its doorbells are rung at
+	uint8_t color; ///< The colour of the next new entry, for a ring the device writes
+	uint32_t qid;  ///< The queue id its doorbells carry
+	uint16_t idx;  ///< The process's index into the ring
+};
+
 /** An ionic device opened through vfio-pci */
 struct urdma_ionic_dev {
 	struct iommufd iommufd; ///< The iommufd and the device's IOAS
 	struct vfio_cdev cdev;  ///< The device's vfio cdev
 	int attached;           ///< The cdev is attached to the IOAS
 	uint8_t *bar0;          ///< The register window of BAR0, URDMA_IONIC_BAR0_SIZE bytes
+	uint8_t *dbpage;        ///< The LIF's doorbell page, mapped from the doorbell BAR
 	struct urdma_ionic_dev_identity ident;     ///< From IDENTIFY
 	struct urdma_ionic_lif_identity lif_ident; ///< From LIF_IDENTIFY
 	struct urdma_ionic_dma lif_info;           ///< The LIF's struct urdma_ionic_lif_info
 	uint16_t lif_hw_index;                     ///< From LIF_INIT
+	struct urdma_ionic_ring adminq;            ///< The Ethernet admin queue
+	struct urdma_ionic_ring admincq;           ///< Its completion ring
+	struct urdma_ionic_ring eq;  ///< The RDMA event queue, which the admin CQ reports to
+	struct urdma_ionic_ring acq; ///< The RDMA admin completion queue
+	struct urdma_ionic_ring aq;  ///< The RDMA admin queue
 };
 
 /** Unmap and free what urdma_ionic_dma_alloc() allocated; also takes a zeroed one */
@@ -92,6 +116,103 @@ urdma_ionic_dma_alloc(struct urdma_ionic_dev *dev, struct urdma_ionic_dma *dma, 
 	return 0;
 }
 
+/**
+ * Allocate a ring of 2^depth_log2 zeroed entries of 2^stride_log2 bytes
+ *
+ * @param dev The device to map the ring for
+ * @param ring Filled on success; its index starts at 0 and its colour at 1
+ * @param depth_log2 log2 of the number of entries
+ * @param stride_log2 log2 of the size of an entry
+ * @return 0 or a negative errno
+ */
+static inline int
+urdma_ionic_ring_alloc(struct urdma_ionic_dev *dev, struct urdma_ionic_ring *ring,
+		       uint8_t depth_log2, uint8_t stride_log2)
+{
+	memset(ring, 0, sizeof(*ring));
+	ring->depth_log2 = depth_log2;
+	ring->stride_log2 = stride_log2;
+	ring->color = 1;
+
+	return urdma_ionic_dma_alloc(dev, &ring->dma, (size_t)1 << (depth_log2 + stride_log2));
+}
+
+/** Free what urdma_ionic_ring_alloc() allocated; also takes a zeroed ring */
+static inline void
+urdma_ionic_ring_free(struct urdma_ionic_dev *dev, struct urdma_ionic_ring *ring)
+{
+	urdma_ionic_dma_free(dev, &ring->dma);
+	memset(ring, 0, sizeof(*ring));
+}
+
+/** The entry at index idx, which wraps at the ring's depth */
+static inline void *
+urdma_ionic_ring_at(const struct urdma_ionic_ring *ring, uint32_t idx)
+{
+	idx &= (1u << ring->depth_log2) - 1;
+	return (uint8_t *)ring->dma.va + ((size_t)idx << ring->stride_log2);
+}
+
+/** Advance the ring's index by one; at the wrap the colour flips */
+static inline void
+urdma_ionic_ring_advance(struct urdma_ionic_ring *ring)
+{
+	ring->idx = (uint16_t)((ring->idx + 1) & ((1u << ring->depth_log2) - 1));
+	if (!ring->idx) {
+		ring->color ^= 1;
+	}
+}
+
+/**
+ * Ring the doorbell of a queue type in the LIF's doorbell page
+ *
+ * One 64-bit store, as the queue id field spans both halves; the device
+ * takes the doorbell as one write.
+ */
+static inline void
+urdma_ionic_dbell_ring(struct urdma_ionic_dev *dev, uint8_t qtype, uint64_t val)
+{
+	*(volatile uint64_t *)(dev->dbpage + (size_t)qtype * 8) = htole64(val);
+}
+
+/**
+ * Map the LIF's doorbell page, page hw_index * ndbpgs_per_lif of the doorbell BAR
+ *
+ * The doorbell BAR is the second memory BAR, as the Linux driver counts them,
+ * so the first after BAR0 that has a size; a 64-bit BAR0 takes BAR1's slot.
+ */
+static inline int
+urdma_ionic_dbpage_map(struct urdma_ionic_dev *dev)
+{
+	struct vfio_region_info bar = {0};
+	uint64_t ofs =
+		(uint64_t)dev->lif_hw_index * dev->ident.ndbpgs_per_lif * URDMA_IONIC_DBPAGE_SIZE;
+	void *map;
+
+	for (uint32_t i = VFIO_PCI_BAR1_REGION_INDEX; i <= VFIO_PCI_BAR5_REGION_INDEX; ++i) {
+		bar.index = i;
+		if (vfio_device_get_region_info(dev->cdev.fd, &bar)) {
+			return -errno;
+		}
+		if (bar.size) {
+			break;
+		}
+	}
+	if (!bar.size || !(bar.flags & VFIO_REGION_INFO_FLAG_MMAP)) {
+		return -ENXIO;
+	}
+	if (ofs + URDMA_IONIC_DBPAGE_SIZE > bar.size) {
+		return -ERANGE;
+	}
+	map = vfio_map_region(dev->cdev.fd, URDMA_IONIC_DBPAGE_SIZE, (off_t)(bar.offset + ofs));
+	if (map == MAP_FAILED) {
+		return -errno;
+	}
+	dev->dbpage = (uint8_t *)map;
+
+	return 0;
+}
+
 /** Set Bus Master Enable in the command register, so the device can DMA */
 static inline int
 urdma_ionic_bus_master_enable(int device_fd)
@@ -123,8 +244,14 @@ urdma_ionic_bus_master_enable(int device_fd)
 static inline void
 urdma_ionic_dev_close(struct urdma_ionic_dev *dev)
 {
-	if (dev->lif_info.va) {
-		urdma_ionic_dma_free(dev, &dev->lif_info);
+	urdma_ionic_ring_free(dev, &dev->aq);
+	urdma_ionic_ring_free(dev, &dev->acq);
+	urdma_ionic_ring_free(dev, &dev->eq);
+	urdma_ionic_ring_free(dev, &dev->admincq);
+	urdma_ionic_ring_free(dev, &dev->adminq);
+	urdma_ionic_dma_free(dev, &dev->lif_info);
+	if (dev->dbpage) {
+		munmap(dev->dbpage, URDMA_IONIC_DBPAGE_SIZE);
 	}
 	if (dev->bar0) {
 		munmap(dev->bar0, URDMA_IONIC_BAR0_SIZE);
@@ -319,16 +446,17 @@ urdma_ionic_dev_cmd_data_read(struct urdma_ionic_dev *dev, void *buf, size_t nby
 }
 
 /**
- * Reset the device, read its identities and initialize its LIF
+ * Reset the device, read its identities, initialize its LIF and map its doorbells
  *
  * RESET, IDENTIFY, LIF_IDENTIFY, then LIF_INIT of LIF 0 with the LIF info in
- * DMA memory, which the device writes the LIF's status into.
+ * DMA memory, which the device writes the LIF's status into. Then maps the
+ * LIF's doorbell page.
  *
  * @param dev An opened device
  * @return 0, -EOPNOTSUPP when the LIF does not do RDMA, or another negative errno
  */
 static inline int
-urdma_ionic_dev_init(struct urdma_ionic_dev *dev)
+urdma_ionic_lif_init(struct urdma_ionic_dev *dev)
 {
 	union urdma_ionic_dev_cmd cmd;
 	union urdma_ionic_dev_cmd_comp comp;
@@ -379,10 +507,10 @@ urdma_ionic_dev_init(struct urdma_ionic_dev *dev)
 	}
 	dev->lif_hw_index = comp.comp.hw_index;
 
-	return 0;
+	return urdma_ionic_dbpage_map(dev);
 }
 
-/** Copy out the LIF status the device wrote by DMA, after urdma_ionic_dev_init() */
+/** Copy out the LIF status the device wrote by DMA, after urdma_ionic_lif_init() */
 static inline void
 urdma_ionic_lif_status_get(const struct urdma_ionic_dev *dev,
 			   struct urdma_ionic_lif_status *status)
