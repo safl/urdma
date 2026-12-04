@@ -13,3 +13,12 @@ Generated from the header's doc-comments with Doxygen and Breathe.
 
 ```{doxygenfile} urdma_verbs.h
 ```
+
+```{doxygenfile} urdma_ionic.h
+```
+
+```{doxygenfile} urdma/ionic/regs.h
+```
+
+```{doxygenfile} urdma/ionic/dev.h
+```
