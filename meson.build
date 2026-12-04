@@ -22,7 +22,8 @@ meson.override_dependency('urdma', urdma_dep)
 # sets skip-install=true, so nothing of urdma lands in its prefix
 if not get_option('skip-install')
   install_headers('include/urdma.h', 'include/urdma_verbs.h', 'include/urdma_ionic.h')
-  install_headers('include/urdma/ionic/regs.h', 'include/urdma/ionic/dev.h',
+  install_headers('include/urdma/ionic/regs.h', 'include/urdma/ionic/rdma.h',
+                  'include/urdma/ionic/dev.h', 'include/urdma/ionic/adminq.h',
                   subdir: 'urdma/ionic')
   pkg = import('pkgconfig')
   pkg.generate(

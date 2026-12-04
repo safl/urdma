@@ -20,5 +20,11 @@ Generated from the header's doc-comments with Doxygen and Breathe.
 ```{doxygenfile} urdma/ionic/regs.h
 ```
 
+```{doxygenfile} urdma/ionic/rdma.h
+```
+
 ```{doxygenfile} urdma/ionic/dev.h
+```
+
+```{doxygenfile} urdma/ionic/adminq.h
 ```

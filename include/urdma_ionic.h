@@ -13,7 +13,8 @@
  * vfio device cdevs.
  *
  * The device-specific parts are under urdma/ionic/. So far: opening the device,
- * DMA memory, device commands, and initializing the LIF.
+ * DMA memory, device commands, initializing the LIF, the Ethernet admin queue,
+ * and the RDMA admin queue.
  *
  * Include this header before any system header, as uPCIe needs _GNU_SOURCE.
  * C only: uPCIe's headers do not compile as C++.
@@ -27,6 +28,35 @@
 #include <upcie/upcie.h>
 #include <urdma.h>
 #include <urdma/ionic/regs.h>
+#include <urdma/ionic/rdma.h>
 #include <urdma/ionic/dev.h>
+#include <urdma/ionic/adminq.h>
+
+/**
+ * Bring up an opened device to where it takes RDMA admin commands
+ *
+ * Initializes the LIF, see urdma_ionic_lif_init(), creates the Ethernet admin
+ * queue, see urdma_ionic_adminq_init(), then resets the LIF's RDMA state and
+ * creates the RDMA admin queue, see urdma_ionic_rdma_admin_init().
+ *
+ * @param dev An opened device, see urdma_ionic_dev_open()
+ * @return 0 or a negative errno
+ */
+static inline int
+urdma_ionic_dev_init(struct urdma_ionic_dev *dev)
+{
+	int err;
+
+	err = urdma_ionic_lif_init(dev);
+	if (err) {
+		return err;
+	}
+	err = urdma_ionic_adminq_init(dev);
+	if (err) {
+		return err;
+	}
+
+	return urdma_ionic_rdma_admin_init(dev);
+}
 
 #endif /* URDMA_IONIC_H */
