@@ -14,7 +14,7 @@
  *
  * The device-specific parts are under urdma/ionic/. So far: opening the device,
  * DMA memory, device commands, initializing the LIF, the Ethernet admin queue,
- * and the RDMA admin queue.
+ * the RDMA admin queue, and completion queues, memory regions and queue pairs.
  *
  * Include this header before any system header, as uPCIe needs _GNU_SOURCE.
  * C only: uPCIe's headers do not compile as C++.
@@ -31,6 +31,7 @@
 #include <urdma/ionic/rdma.h>
 #include <urdma/ionic/dev.h>
 #include <urdma/ionic/adminq.h>
+#include <urdma/ionic/qp.h>
 
 /**
  * Bring up an opened device to where it takes RDMA admin commands

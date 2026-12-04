@@ -10,7 +10,7 @@
  * carries the commands that create the RDMA event queue, the RDMA admin
  * completion queue and the RDMA admin queue. The RDMA admin queue carries
  * the commands that create completion queues, queue pairs and memory
- * regions.
+ * regions, see urdma/ionic/qp.h.
  *
  * Both are polled: a command is posted, its doorbell rung, and its completion
  * waited for, one command at a time. The event queue is created because an
@@ -207,15 +207,16 @@ urdma_ionic_rdma_admin_init(struct urdma_ionic_dev *dev)
 /**
  * Run a command on the RDMA admin queue and wait for its completion
  *
- * The command takes one entry, so at most 60 bytes. The completion is
- * checked to be an admin completion of this admin queue, for this entry.
+ * A command longer than the 60 bytes the first entry holds continues into
+ * the entries after it. The completion is checked to be an admin completion
+ * of this admin queue, for the command's first entry.
  *
  * @param dev A device with its RDMA admin queue, see urdma_ionic_rdma_admin_init()
  * @param op enum urdma_ionic_admin_op
  * @param body The command, len bytes
  * @param len Length of the command
  * @param cqe Filled with the completion, also when the command failed
- * @return 0, -EINVAL for a command longer than one entry, -ETIMEDOUT, -EPROTO for a
+ * @return 0, -EINVAL for a command longer than the queue, -ETIMEDOUT, -EPROTO for a
  * completion of another entry, or -EIO when the device reports an error
  */
 static inline int
@@ -223,22 +224,35 @@ urdma_ionic_rdma_admin_run(struct urdma_ionic_dev *dev, uint8_t op, const void *
 			   struct urdma_ionic_cqe *cqe)
 {
 	struct urdma_ionic_ring *aq = &dev->aq, *acq = &dev->acq;
+	const size_t stride = (size_t)1 << aq->stride_log2;
+	const uint8_t *src = (const uint8_t *)body;
 	struct urdma_ionic_admin_wqe *wqe;
 	volatile struct urdma_ionic_cqe *slot;
 	struct timespec start;
 	uint16_t idx = aq->idx;
+	size_t ofs, n;
 
-	if (len > sizeof(wqe->cmd)) {
+	if (((size_t)len + offsetof(struct urdma_ionic_admin_wqe, cmd) + stride - 1) / stride >=
+	    (1u << aq->depth_log2)) {
 		return -EINVAL;
 	}
-	wqe = (struct urdma_ionic_admin_wqe *)urdma_ionic_ring_at(aq, idx);
-	memset(wqe, 0, sizeof(*wqe));
+	wqe = (struct urdma_ionic_admin_wqe *)urdma_ionic_ring_at(aq, aq->idx);
+	memset(wqe, 0, stride);
 	wqe->op = op;
 	wqe->len = htole16(len);
-	if (len) {
-		memcpy(wqe->cmd, body, len);
+	n = len < sizeof(wqe->cmd) ? len : sizeof(wqe->cmd);
+	if (n) {
+		memcpy(wqe->cmd, src, n);
 	}
 	urdma_ionic_ring_advance(aq);
+	for (ofs = n; ofs < len; ofs += n) {
+		uint8_t *entry = (uint8_t *)urdma_ionic_ring_at(aq, aq->idx);
+
+		n = len - ofs < stride ? len - ofs : stride;
+		memset(entry, 0, stride);
+		memcpy(entry, src + ofs, n);
+		urdma_ionic_ring_advance(aq);
+	}
 	dma_wmb();
 	urdma_ionic_dbell_ring(dev, aq->qtype, URDMA_IONIC_DBELL_QID(aq->qid) | aq->idx);
 

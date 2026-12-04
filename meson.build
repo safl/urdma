@@ -24,6 +24,7 @@ if not get_option('skip-install')
   install_headers('include/urdma.h', 'include/urdma_verbs.h', 'include/urdma_ionic.h')
   install_headers('include/urdma/ionic/regs.h', 'include/urdma/ionic/rdma.h',
                   'include/urdma/ionic/dev.h', 'include/urdma/ionic/adminq.h',
+                  'include/urdma/ionic/qp.h',
                   subdir: 'urdma/ionic')
   pkg = import('pkgconfig')
   pkg.generate(
